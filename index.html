@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DET Practice Coach (unofficial)</title>
+<meta name="claude:search" content="Unofficial timed practice for completing half-written English words from live Wikipedia text, in single sentences (20 seconds each) and in a passage (3 minutes). Answers are reviewed after each test, with a copyable result summary.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700&display=swap">
+<style>
+:root{--bg:#f7f6f2;--card:#fff;--ink:#1d2330;--mute:#5d6577;--line:#cfd3dc;--accent:#2f5bd0;--bad:#b3261e;--good:#1b7a46}
+@media (prefers-color-scheme:dark){:root{--bg:#14161c;--card:#1d2029;--ink:#e8eaf0;--mute:#a0a7b8;--line:#3a3f4d;--accent:#8aa8ff;--bad:#ff8a80;--good:#6fd39b;}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Nunito,system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 64px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin:14px 0}
+h1{font-size:1.4rem;margin:0}h2{font-size:1.1rem;margin:0 0 8px}
+.mute{color:var(--mute);font-size:.9rem}
+button{font:inherit;padding:8px 18px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--bg);cursor:pointer;margin:4px 8px 4px 0}
+button.ghost{background:transparent;color:var(--accent)}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:0;background:var(--bg);padding:8px 0}
+.timer{font-weight:700;font-size:1.6rem;font-variant-numeric:tabular-nums}
+.timer.low{color:var(--bad)}
+.text{font-size:1.15rem;line-height:2.4}
+.blank{position:relative;display:inline-flex;gap:2px;vertical-align:middle;white-space:nowrap}
+.cell{width:1.15em;height:1.7em;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:5px;line-height:1;font-weight:600}
+.cell.given{background:var(--bg)}
+.blank input{position:absolute;inset:0;width:100%;opacity:0;border:0;padding:0;font-size:16px;cursor:text}
+.blank:focus-within .cell.next{border:2px solid var(--accent)}
+.ok{color:var(--good)}.no{color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:.95rem}td,th{border-bottom:1px solid var(--line);padding:6px;text-align:left;vertical-align:top}
+textarea{width:100%;height:130px;font:13px ui-monospace,monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script src="live.js"></script>
+<script>
+const app = document.getElementById('app');
+const KEY = 'det-coach-live';
+let tick = null;
+
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } };
+const save = run => { try { localStorage.setItem(KEY, JSON.stringify(load().concat(run))); } catch (e) {} };
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const half = w => Math.floor(w.length / 2);
+const words = text => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]);
+const full = text => text.replace(/\{(\w+)\}/g, '$1');
+
+function markup(text) {
+  return esc(text).replace(/\{(\w+)\}/g, (_, w) => {
+    const g = half(w), n = w.length - g;
+    const cells = [...w.slice(0, g)].map(c => `<span class="cell given">${c}</span>`).join('') + Array.from({ length: n }, (_, k) => `<span class="cell typed${k ? '' : ' next'}"></span>`).join('');
+    return `<span class="blank">${cells}<input maxlength="${n}" aria-label="Missing ${n} letters after ${w.slice(0, g)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></span>`;
+  });
+}
+
+function wire(submit) {
+  const inputs = [...app.querySelectorAll('.blank input')];
+  inputs.forEach((el, i) => {
+    el.addEventListener('input', () => {
+      el.value = el.value.replace(/[^a-z]/gi, '').toLowerCase();
+      const cells = el.parentNode.querySelectorAll('.typed');
+      cells.forEach((c, k) => {
+        c.textContent = el.value[k] || '';
+        c.classList.toggle('next', k === Math.min(el.value.length, cells.length - 1));
+      });
+      if (el.value.length === el.maxLength && inputs[i + 1]) inputs[i + 1].focus();
+    });
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) submit(); }
+      else if (e.key === 'Backspace' && !el.value && i) { e.preventDefault(); inputs[i - 1].focus(); }
+    });
+  });
+  inputs[0].focus();
+  return inputs;
+}
+
+function countdown(seconds, onEnd) {
+  const end = Date.now() + seconds * 1000, el = document.getElementById('timer');
+  const draw = () => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    el.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    el.classList.toggle('low', left <= (seconds > 60 ? 30 : 5));
+    if (Date.now() >= end) onEnd(true);
+  };
+  clearInterval(tick);
+  tick = setInterval(draw, 200);
+  draw();
+}
+
+const flat = () => load().flatMap(r => r.results);
+const seenSet = () => new Set(load().flatMap(r => r.results.flatMap(x => [x.word, x.sentence]).concat(r.title)));
+// Words whose latest attempt was wrong.
+const missedWords = () => [...new Map(flat().map(x => [x.word, x.correct]))].filter(([, ok]) => !ok).map(([w]) => w);
+
+function level() {
+  let l = 2;
+  for (const r of load()) {
+    const share = r.results.filter(x => x.correct).length / r.results.length;
+    if (share >= 0.8) l = Math.min(Live.levels - 1, l + 1);
+    else if (share < 0.4) l = Math.max(0, l - 1);
+  }
+  return l;
+}
+
+function home() {
+  clearInterval(tick);
+  const hist = load(), missed = missedWords();
+  app.innerHTML = `<h1>DET Practice Coach</h1><p class="mute">Unofficial. New questions every run, built from live Wikipedia text. Each blank shows the first half of the word; type only the missing letters. Your level: ${level() + 1} of ${Live.levels}.</p>
+  <div class="card"><h2>Fill in the Blanks</h2><p>10 sentences, 20 seconds each. No answers until the end.</p><button id="a">Start 20-second test</button></div>
+  <div class="card"><h2>Read and Complete</h2><p>One passage, 3 minutes.</p><button id="b">Start passage</button></div>
+  <p class="mute" id="status">The timer starts once your questions have loaded. Press Enter to submit.</p>
+  ${hist.length ? `<div class="card"><h2>Your history on this browser</h2><table><tr><th>When</th><th>Test</th><th>Score</th></tr>${hist.map(r => `<tr><td>${esc(r.date)}</td><td>${esc(r.set)}</td><td>${r.results.filter(x => x.correct).length}/${r.results.length}</td></tr>`).join('')}</table><p class="mute">Words to revisit: ${esc(missed.join(', ') || 'none')}</p></div>` : ''}`;
+  const run = make => async () => {
+    const status = document.getElementById('status');
+    app.querySelectorAll('button').forEach(b => b.disabled = true);
+    status.textContent = 'Getting fresh questions…';
+    try { await make(); }
+    catch (e) {
+      status.textContent = `Could not load questions (${e.message}). Check your internet and try again.`;
+      app.querySelectorAll('button').forEach(b => b.disabled = false);
+    }
+  };
+  document.getElementById('a').onclick = run(async () => sentences(await Live.sentences(10, level(), seenSet(), missedWords())));
+  document.getElementById('b').onclick = run(async () => passage(await Live.passage(level(), seenSet())));
+}
+
+function sentences(items) {
+  const results = [];
+  const next = () => {
+    const i = results.length;
+    if (i === items.length) return review('Fill in the Blanks', 'sentences', results);
+    const item = items[i], word = item.word, start = Date.now();
+    app.innerHTML = `<div class="bar"><span>Question ${i + 1} of ${items.length}</span><span class="timer" id="timer"></span></div><progress max="${items.length}" value="${i}" style="width:100%"></progress><div class="card text">${markup(item.s)}</div><button id="go">Submit</button>`;
+    let done = false;
+    const submit = timedOut => {
+      if (done) return;
+      done = true; clearInterval(tick);
+      const typed = inputs[0].value, given = word.slice(0, half(word));
+      results.push({ word, typed: typed ? given + typed : '', correct: given + typed === word, timedOut: timedOut === true, seconds: Math.min(20, +((Date.now() - start) / 1000).toFixed(1)), level: item.level, sentence: full(item.s), item });
+      next();
+    };
+    const inputs = wire(submit);
+    document.getElementById('go').onclick = () => submit(false);
+    countdown(20, submit);
+  };
+  next();
+}
+
+function passage(p) {
+  const list = words(p.text), start = Date.now();
+  app.innerHTML = `<div class="bar"><span>Read and Complete</span><span class="timer" id="timer"></span></div><div class="card text"><h2>${esc(p.title)}</h2>${markup(p.text)}</div><button id="go">Submit</button>`;
+  let done = false;
+  const submit = timedOut => {
+    if (done) return;
+    done = true; clearInterval(tick);
+    const seconds = Math.min(180, Math.round((Date.now() - start) / 1000));
+    const results = list.map((word, i) => {
+      const typed = inputs[i].value, given = word.slice(0, half(word));
+      return { word, typed: typed ? given + typed : '', correct: given + typed === word, timedOut: timedOut === true && !typed, sentence: full(p.text).match(new RegExp(`[^.!?]*\\b${word}\\b[^.!?]*[.!?]`))?.[0].trim() };
+    });
+    review(p.title, 'passage', results, seconds, p);
+  };
+  const inputs = wire(submit);
+  document.getElementById('go').onclick = () => submit(false);
+  countdown(180, submit);
+}
+
+function distance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+function cause(r) {
+  if (!r.typed) return r.timedOut ? 'No answer before time ran out' : 'Left blank';
+  if (distance(r.typed, r.word) <= 2) return 'Likely spelling or word form';
+  if (r.timedOut) return 'Time pressure';
+  return 'Likely wrong word (vocabulary or context)';
+}
+
+function review(title, id, results, seconds, p) {
+  clearInterval(tick);
+  const score = results.filter(r => r.correct).length;
+  save({ date: new Date().toLocaleString(), set: id, title, results: results.map(({ word, typed, correct, seconds, sentence }) => ({ word, typed, correct, seconds, sentence })) });
+  const report = [`DET result: ${id}, ${score}/${results.length}` + (seconds ? `, ${seconds}s of 180s` : '')]
+    .concat(results.map(r => `${r.correct ? 'OK' : 'X '} ${r.word}${r.correct ? '' : ` (typed: ${r.typed || '-'}; ${cause(r)}) "${r.sentence}"`}${r.seconds ? ` ${r.seconds}s` : ''}`)).join('\n');
+  const review_ = results.map((r, i) => ({ r, i })).filter(({ r }) => !r.correct || r.seconds > 14 || !p);
+  const detail = review_.map(({ r, i }) => `<div class="card"><h2 class="${r.correct ? 'ok' : 'no'}">${i + 1}. ${r.correct ? 'Correct' : 'Incorrect'}: ${r.word}${r.item?.revisit ? ' (revisit)' : ''}</h2>
+    ${r.correct ? '' : `<p>You typed: <b>${esc(r.typed || 'nothing')}</b>. ${cause(r)}.</p>`}
+    ${r.item ? `<p>${markupPlain(r.item.s)}</p>` : ''}<p>${esc(r.sentence || '')}</p>
+    <p><b>Meaning:</b> <span data-def="${r.word}">looking up…</span></p>
+    <p class="mute"><a href="https://dictionary.cambridge.org/dictionary/english/${r.word}" target="_blank" rel="noopener">Cambridge Dictionary</a>${r.item ? ` · Source: <a href="${r.item.url}" target="_blank" rel="noopener">${esc(r.item.source)}</a> · word rank ${r.item.rank}` : ''}</p></div>`).join('');
+  app.innerHTML = `<h1>${esc(title)}: ${score}/${results.length}</h1><p class="mute">${seconds ? `Time used: ${seconds}s of 180s` : `${results[0].level} · average ${(results.reduce((a, r) => a + r.seconds, 0) / results.length).toFixed(1)}s`}</p>
+  <div class="card"><h2>Send this to your coach</h2><p class="mute">Paste it into the chat for the grammar and memory explanations.</p><textarea id="report" readonly>${esc(report)}</textarea><button id="copy">Copy results</button></div>
+  ${p ? `<div class="card"><h2>Full passage</h2><p>${esc(full(p.text))}</p><p class="mute">Source: <a href="${p.url}" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA)</p></div>` : ''}${detail}
+  <button class="ghost" id="home">Back to start</button>`;
+  app.querySelectorAll('[data-def]').forEach(async el => { el.textContent = await Live.define(el.dataset.def) || 'No definition found; use the dictionary link.'; });
+  document.getElementById('copy').onclick = async e => {
+    try { await navigator.clipboard.writeText(report); e.target.textContent = 'Copied'; }
+    catch (err) { document.getElementById('report').select(); e.target.textContent = 'Press Ctrl+C'; }
+  };
+  document.getElementById('home').onclick = home;
+  window.scrollTo(0, 0);
+}
+
+function markupPlain(text) {
+  return esc(text).replace(/\{(\w+)\}/g, (_, w) => `<b>${w.slice(0, half(w))}${'_'.repeat(w.length - half(w))}</b>`);
+}
+
+home();
+</script>
+</body>
+</html>
